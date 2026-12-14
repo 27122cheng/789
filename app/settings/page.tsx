@@ -119,6 +119,7 @@ export default function SettingsPage() {
   const [entryDelay, setEntryDelay] = useState(0);
   const [entryTimeout, setEntryTimeout] = useState(6);
   const [maxDrift, setMaxDrift] = useState(0.5);
+  const [triggerPrice, setTriggerPrice] = useState("entry");
   const [exchangeStops, setExchangeStops] = useState(true);
   const [attachSl, setAttachSl] = useState(true);
   const [attachTp, setAttachTp] = useState(true);
@@ -183,6 +184,7 @@ export default function SettingsPage() {
     setEntryDelay(s.trading.orders.entryDelaySeconds ?? 0);
     setEntryTimeout(s.trading.orders.entryTimeoutHours ?? 6);
     setMaxDrift(s.trading.orders.maxEntryDeviationPercent ?? 0.5);
+    setTriggerPrice(s.trading.orders.triggerOrderPrice ?? "entry");
     setExchangeStops(s.trading.orders.exchangeStops !== false);
     setAttachSl(!!s.trading.orders.attachStopLoss);
     setAttachTp(!!s.trading.orders.attachTakeProfit);
@@ -257,6 +259,7 @@ export default function SettingsPage() {
             entryDelaySeconds: Number(entryDelay),
             entryTimeoutHours: Number(entryTimeout),
             maxEntryDeviationPercent: Number(maxDrift),
+            triggerOrderPrice: triggerPrice,
             exchangeStops,
             attachStopLoss: attachSl,
             attachTakeProfit: attachTp,
@@ -561,6 +564,17 @@ export default function SettingsPage() {
               快進快出的止損距離大約 0.6～0.9%，所以 0.5% 的偏離已經吃掉大半個 R。
               往哪個方向偏都算 —— 價格「超前」穿過進場價多半代表那個設定已經走完了，不是撿便宜。
               限價掛單不受影響（它本來就掛在進場價等）。「延後掛單」時間到的那一刻也會用當下價格再檢查一次。
+            </p>
+            <label style={{ marginTop: 12 }}>條件單（突破觸發）觸發後</label>
+            <select value={triggerPrice} onChange={(e) => setTriggerPrice(e.target.value)}>
+              <option value="entry">以訊號進場價掛限價單（建議）</option>
+              <option value="market">市價成交</option>
+            </select>
+            <p className="hint">
+              訊號寫「突破觸發・停損買進，價格穿過才成交」時，系統掛 OKX 的<b>計劃委託</b>，
+              觸發價＝訊號的進場價。觸發後：
+              <b>以進場價掛限價單</b>＝成交價不會比訊號差，但行情走太快可能沒成交（之後照「掛單逾時」撤單）；
+              <b>市價成交</b>＝一定進場，但可能有滑價。
             </p>
             <label style={{ marginTop: 12 }}>掛限價單被交易所拒絕時</label>
             <select value={limitRejected} onChange={(e) => setLimitRejected(e.target.value)}>

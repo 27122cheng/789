@@ -317,6 +317,12 @@ export interface Settings {
       // the plan carried. Resting limit orders are exempt: they wait at the
       // entry price regardless. 0 = off.
       maxEntryDeviationPercent: number;
+      // What a stop entry (條件單) sends once price crosses the trigger:
+      //   "entry"  - a limit order AT the signal's entry price: never filled
+      //              worse than the signal, but a fast move can leave it
+      //              unfilled (it then waits, subject to entryTimeoutHours)
+      //   "market" - fills for certain, at whatever price the market gives
+      triggerOrderPrice: "entry" | "market";
       attachStopLoss: boolean;
       attachTakeProfit: boolean;
       // 分批止盈: close an equal share of the position at each TP target
@@ -412,6 +418,7 @@ export const DEFAULT_SETTINGS: Settings = {
       entryDelaySeconds: 0,
       entryTimeoutHours: 6,
       maxEntryDeviationPercent: 0.5,
+      triggerOrderPrice: "entry",
       attachStopLoss: true,
       attachTakeProfit: true,
       splitTakeProfit: true,

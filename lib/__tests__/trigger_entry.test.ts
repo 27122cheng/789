@@ -77,8 +77,8 @@ describe("stop-entry signals", () => {
     const a = c.algos[0];
     expect(a.ordType).toBe("trigger");
     expect(a.side).toBe("sell");
-    expect(a.triggerPx).toBe("0.00322759");
-    expect(a.orderPx).toBe("-1");                   // market once crossed
+    expect(a.triggerPx).toBe("0.00322759");        // exactly the signal's entry
+    expect(a.orderPx).toBe("0.00322759");          // and fills AT it once crossed
     expect(a.attachAlgoOrds[0].slTriggerPx).toBe("0.00325716");
     const pos = (await getPositions())["BLURUSDT"];
     expect(pos.pendingEntry).toMatchObject({ mode: "trigger_order", orderId: "ALGO-1", dir: "down" });
@@ -125,5 +125,25 @@ describe("stop-entry signals", () => {
     const res = await dropPosition("BLURUSDT", s);
     expect(res.cancelledEntry).toBe(true);
     expect(c.cancels[0]).toEqual([{ algoId: "ALGO-1", instId: "BLUR-USDT-SWAP" }]);
+  });
+});
+
+describe("trigger order price setting", () => {
+  it("sends a market order on trigger when set to market", async () => {
+    const c = stub(() => "0.00324");
+    const s = cfg();
+    s.trading.orders.triggerOrderPrice = "market";
+    await handleIncomingMessage(SIGNAL, meta(), s);
+    expect(c.algos[0].triggerPx).toBe("0.00322759");
+    expect(c.algos[0].orderPx).toBe("-1");
+  });
+
+  it("withdraws the triggered limit too when the entry is cancelled", async () => {
+    // once triggered, the entry-price limit rests in the ordinary book
+    const c = stub(() => "0.00324");
+    const s = cfg();
+    await handleIncomingMessage(SIGNAL, meta(), s);
+    await dropPosition("BLURUSDT", s);
+    expect(c.cancels).toHaveLength(1);
   });
 });

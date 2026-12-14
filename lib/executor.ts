@@ -181,6 +181,9 @@ async function cancelPendingEntry(client: ExchangeClient, pos: Position): Promis
   const venue = client.perpSymbol(pos.symbol);
   if (pe.mode === "trigger_order" && client.cancelStopOrderIds) {
     await client.cancelStopOrderIds([{ symbol: venue, algoId: String(pe.orderId) }]);
+    // once triggered with an entry-price limit, that limit rests in the
+    // ordinary book; it belongs to this entry and goes with it
+    await client.cancelAllOrders(venue);
   } else if (pe.mode === "limit_order") {
     await client.cancelOrder(venue, String(pe.orderId));
   }
@@ -397,7 +400,10 @@ async function placeEntry(
   protect?: {
     stopLoss: number | null;
     takeProfits: { price: number; size: string }[];
-  }
+  },
+  // stop entries only: once triggered, send a limit AT the entry price
+  // instead of a market order
+  triggerAtEntry = false
 ): Promise<{ qty: number; price: number; orderIds: string[]; note: string; attached: boolean }> {
   const perp = client.perpSymbol(symbol);
   const price = limitPrice ?? refPrice;
@@ -478,12 +484,14 @@ async function placeEntry(
     const extra = withAttach && attach ? { attach } : {};
     if (entryType === "trigger" && limitPrice) {
       if (!client.placeTriggerOrder) throw new Error("此交易所不支援條件單");
+      // the signal's entry price, snapped only to the nearest tick
       const trig =
         f.quoteDecimals == null ? String(limitPrice) : limitPrice.toFixed(f.quoteDecimals);
       // only the stop rides along; the full target plan is laid on the fill
       const algoId = await client.placeTriggerOrder({
         ...common,
         triggerPrice: trig,
+        orderPrice: triggerAtEntry ? trig : null,
         stopLoss: withAttach ? attach?.stopLoss ?? null : null,
       });
       return { orderId: algoId, raw: {} };
@@ -1158,17 +1166,21 @@ export async function executeSignal(
             if (live && client.placeTriggerOrder) {
               try {
                 const r = await placeEntry(
-                  client, true, sym, signal.side, sizeUsdt, "trigger", aligned.entry, livePrice,
+                  client, true, sym, signal.side, sizeUsdt, "trigger",
+                  signal.entryPrice ?? aligned.entry, livePrice,
                   leverage, settings.trading.orders.belowMinSize ?? "lift",
                   settings.trading.orders.exchangeStops
                     ? { stopLoss: slForRisk, takeProfits: [] }
-                    : undefined
+                    : undefined,
+                  (settings.trading.orders.triggerOrderPrice ?? "entry") === "entry"
                 );
                 mode = "trigger_order";
                 orderId = r.orderIds[0] ?? null;
                 pendQty = r.qty;
                 note =
-                  `已在 ${venueName(settings)} 掛條件單：價格穿過 ${aligned.entry} 時市價進場` +
+                  `已在 ${venueName(settings)} 掛條件單：價格穿過 ${signal.entryPrice ?? aligned.entry} 時` +
+                  ((settings.trading.orders.triggerOrderPrice ?? "entry") === "entry"
+                    ? `以進場價 ${signal.entryPrice ?? aligned.entry} 掛限價單` : "市價進場") +
                   `（現價 ${livePrice}）` +
                   (r.attached ? "；止損已附帶，止盈於成交後掛上" : "；止盈止損於成交後掛上") +
                   levNote;
@@ -1673,7 +1685,8 @@ async function placeDeferredEntry(
       const r = await placeEntry(
         client, true, sym, pos.side, pos.sizeUsdt, "trigger", target, price,
         pos.leverage, settings.trading.orders.belowMinSize ?? "lift",
-        protect ? { stopLoss: protect.stopLoss, takeProfits: [] } : undefined
+        protect ? { stopLoss: protect.stopLoss, takeProfits: [] } : undefined,
+        (settings.trading.orders.triggerOrderPrice ?? "entry") === "entry"
       );
       pos.pendingEntry = {
         target, dir, mode: "trigger_order",
@@ -1682,7 +1695,9 @@ async function placeDeferredEntry(
       pos.orderIds = r.orderIds;
       await record("open",
         { symbol: sym, side: pos.side, sizeUsdt: pos.sizeUsdt, qty: 0, price: target, leverage: pos.leverage },
-        true, true, `延後時間到 → 已掛條件單：價格穿過 ${target} 時市價進場`, r.orderIds);
+        true, true, `延後時間到 → 已掛條件單：價格穿過 ${target} 時` +
+          ((settings.trading.orders.triggerOrderPrice ?? "entry") === "entry"
+            ? `以進場價掛限價單` : "市價進場"), r.orderIds);
       return `延後時間到，已掛條件單 @ ${target}（現價 ${price}）`;
     } catch (err) {
       const emsg = (err as Error).message;
@@ -2121,11 +2136,7 @@ export async function monitorTick(baseSettings: Settings): Promise<string[]> {
         if (live && !pos.dryRun && (mode === "limit_order" || mode === "trigger_order")) {
           try {
             if (mode === "trigger_order") {
-              if (pos.pendingEntry.orderId && client.cancelStopOrderIds) {
-                await client.cancelStopOrderIds([
-                  { symbol: client.perpSymbol(sym), algoId: String(pos.pendingEntry.orderId) },
-                ]);
-              }
+              await cancelPendingEntry(client, pos);
             } else {
               await client.cancelAllOrders(client.perpSymbol(sym));
             }

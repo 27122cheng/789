@@ -126,6 +126,8 @@ export interface ExchangeClient {
     side: "BUY" | "SELL";
     size: string;            // base-asset quantity
     triggerPrice: string;
+    /** price of the order sent on trigger; omitted = market */
+    orderPrice?: string | null;
     stopLoss?: number | null;
   }): Promise<string>;
   /** "live" (waiting), "effective" (triggered - an order was sent),

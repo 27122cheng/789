@@ -765,6 +765,7 @@ export class OkxClient implements ExchangeClient {
     side: "BUY" | "SELL";
     size: string;
     triggerPrice: string;
+    orderPrice?: string | null;
     stopLoss?: number | null;
   }): Promise<string> {
     const info = await this.infoFor(opts.symbol);
@@ -778,7 +779,8 @@ export class OkxClient implements ExchangeClient {
       sz: this.szFromBase(info, Number(opts.size)),
       triggerPx: opts.triggerPrice,
       triggerPxType: "last",
-      orderPx: "-1", // market once triggered
+      // a limit at the given price once triggered, or market ("-1")
+      orderPx: opts.orderPrice ?? "-1",
     };
     if ((await this.posMode()) === "long_short_mode") {
       body.posSide = opts.side === "BUY" ? "long" : "short";
