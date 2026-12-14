@@ -16,6 +16,7 @@ import { requireAdmin } from "@/lib/auth";
 import { handleIncomingMessage } from "@/lib/executor";
 import { appendWebhookEvent, getSettings } from "@/lib/store";
 import { chatAllowed } from "@/lib/telegram";
+import { findProfile } from "@/lib/profiles";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -70,12 +71,9 @@ export async function POST(req: NextRequest) {
   // belong to - not just the one carrying signals. Without this check anything
   // signal-shaped in ANY chat was traded. The bot webhook has always filtered
   // here; this path simply never did.
-  if (
-    !chatAllowed(
-      { id: chatId, username: body.chatUsername, title: chatTitle },
-      settings.telegram.allowedChats
-    )
-  ) {
+  // a group with its own trading profile is, by that fact, a group to trade
+  const chat = { id: chatId, username: body.chatUsername, title: chatTitle };
+  if (!chatAllowed(chat, settings.telegram.allowedChats) && !findProfile(settings, chat)) {
     await appendWebhookEvent({
       ...ev,
       outcome: "chat_not_allowed",
@@ -91,6 +89,8 @@ export async function POST(req: NextRequest) {
       text,
       {
         chatId,
+        chatTitle,
+        chatUsername: body.chatUsername ?? null,
         messageId: Number(body.messageId ?? Date.now()),
         timestamp: Number(body.timestamp ?? Date.now()),
       },

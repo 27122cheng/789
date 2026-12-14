@@ -96,6 +96,17 @@ export async function POST(req: NextRequest) {
   }
   if (body.trading) next.trading = { ...next.trading, ...body.trading };
   if (body.filters) next.filters = { ...next.filters, ...body.filters };
+  if (Array.isArray(body.groupProfiles)) {
+    // keep only well-formed rows; a profile with no group would match nothing
+    next.groupProfiles = body.groupProfiles
+      .filter((p: any) => p && typeof p.match === "string" && p.match.trim())
+      .map((p: any) => ({
+        id: String(p.id || `g${Date.now()}${Math.random().toString(36).slice(2, 6)}`),
+        match: p.match.trim(),
+        label: typeof p.label === "string" ? p.label.trim() : "",
+        trading: p.trading && typeof p.trading === "object" ? p.trading : {},
+      }));
+  }
 
   if (!next.telegram.webhookSecret) {
     next.telegram.webhookSecret = randomBytes(24).toString("hex");

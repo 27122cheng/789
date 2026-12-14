@@ -35,6 +35,9 @@ export interface ParsedSignal {
   editedFromId?: number;
   timestamp: number;            // unix ms
   warnings: string[];
+  /** id of the group profile whose trading settings apply, when the message
+   *  came from a group that has one */
+  profile?: string;
 }
 
 /** One 加倉計劃 level with its pullback state machine:
@@ -105,6 +108,9 @@ export interface Position {
   openedAt: number;
   addCount: number;
   dryRun: boolean;
+  /** the group profile this trade was opened under; the monitor manages it
+   *  with that profile's settings for its whole life */
+  profile?: string;
 }
 
 export interface OrderRecord {
@@ -174,6 +180,25 @@ export interface WebhookEvent {
   outcome: "accepted" | "chat_not_allowed" | "empty_text" | "unsupported" | "error";
   detail: string;
   textPreview: string;
+}
+
+type DeepPartial<T> = {
+  [K in keyof T]?: T[K] extends (infer U)[]
+    ? U[]
+    : T[K] extends object
+      ? DeepPartial<T[K]>
+      : T[K];
+};
+
+/** Trading settings for ONE source group, layered over the global ones.
+ *  Different providers want different stakes and leverage; anything left out
+ *  here falls back to the global setting. */
+export interface GroupProfile {
+  id: string;
+  /** the group: its name, @username or numeric chat id (as in 監聽群組) */
+  match: string;
+  label?: string;
+  trading: DeepPartial<Settings["trading"]>;
 }
 
 export interface Settings {
@@ -323,6 +348,8 @@ export interface Settings {
     extraLongKeywords: string[];
     extraShortKeywords: string[];
   };
+  /** per-group overrides of the trading settings; first match wins */
+  groupProfiles: GroupProfile[];
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -405,4 +432,5 @@ export const DEFAULT_SETTINGS: Settings = {
     extraLongKeywords: [],
     extraShortKeywords: [],
   },
+  groupProfiles: [],
 };

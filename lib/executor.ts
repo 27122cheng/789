@@ -14,6 +14,7 @@ import { AttachRejectedError, ExchangeClient } from "./exchange";
 import { ceilToDecimals, floorToDecimals } from "./num";
 import { PionexApiError, PionexClient } from "./pionex";
 import { OkxClient } from "./okx";
+import { applyProfile, findProfile } from "./profiles";
 import {
   appendOrder,
   appendSignal,
@@ -804,9 +805,23 @@ export type IngestOutcome =
 
 export async function handleIncomingMessage(
   text: string,
-  meta: { chatId: string; messageId: number; timestamp: number },
-  settings: Settings
+  meta: {
+    chatId: string;
+    messageId: number;
+    timestamp: number;
+    chatTitle?: string | null;
+    chatUsername?: string | null;
+  },
+  globalSettings: Settings
 ): Promise<IngestOutcome> {
+  // The source group may carry its own trading settings (stake, leverage,
+  // entry rules); from here on everything runs on the merged result.
+  const profile = findProfile(globalSettings, {
+    id: meta.chatId,
+    title: meta.chatTitle,
+    username: meta.chatUsername,
+  });
+  const settings = applyProfile(globalSettings, profile?.id);
   // 1. noise filter (news, data releases, ads ...) - dropped silently, no record
   if (isFiltered(text, settings.filters.ignoreKeywords)) {
     return { kind: "filtered" };
@@ -822,6 +837,7 @@ export async function handleIncomingMessage(
     // not a trade signal (chatter / analysis) - dropped silently, no record
     return { kind: "not_signal" };
   }
+  if (profile) signal.profile = profile.id;
 
   // 3. dedup (covers Telegram redeliveries; edits get a new content digest)
   if (await checkAndMarkSeen(dedupKey(signal))) {
@@ -953,6 +969,7 @@ export async function executeSignal(
         const common = {
           symbol: sym,
           side: signal.side,
+          profile: signal.profile,
           leverage,
           sizeUsdt,
           stopLoss: slForRisk,
@@ -1793,7 +1810,10 @@ export async function dropPosition(
 // -------------------------------------------------------------- monitoring
 /** One monitor tick: trailing-stop ratchet + soft SL/TP enforcement.
  *  Returns a human-readable list of the actions it took. */
-export async function monitorTick(settings: Settings): Promise<string[]> {
+export async function monitorTick(baseSettings: Settings): Promise<string[]> {
+  // account-level work (client, snapshots, adoption) runs on the global
+  // settings; each position is then managed with its own group's settings
+  let settings = baseSettings;
   const live = isLive(settings);
   const client = makeClient(settings);
   const positions = await getPositions();
@@ -1812,8 +1832,12 @@ export async function monitorTick(settings: Settings): Promise<string[]> {
 
   // Give up on an unfilled entry after this long (orders.entryTimeoutHours);
   // 0 means never, so the comparison below must not treat it as "already due".
-  const timeoutHours = settings.trading.orders.entryTimeoutHours ?? 6;
-  const pendingTimeoutMs = timeoutHours > 0 ? timeoutHours * 3_600_000 : Infinity;
+  // Per position, since a group profile can set its own.
+  const timeoutHoursFor = (st: Settings) => st.trading.orders.entryTimeoutHours ?? 6;
+  const pendingTimeoutMsFor = (st: Settings) => {
+    const h = timeoutHoursFor(st);
+    return h > 0 ? h * 3_600_000 : Infinity;
+  };
   // A fresh entry may not be visible on the exchange for a moment, so a
   // position is only treated as closed once it has had time to register.
   const closeGraceMs = 2 * 60 * 1000;
@@ -1881,6 +1905,9 @@ export async function monitorTick(settings: Settings): Promise<string[]> {
 
   for (const sym of Object.keys(positions)) {
     const pos = positions[sym];
+    settings = applyProfile(baseSettings, pos.profile);
+    const timeoutHours = timeoutHoursFor(settings);
+    const pendingTimeoutMs = pendingTimeoutMsFor(settings);
     const price = await fetchPriceSafe(client, sym, null);
     if (price == null) {
       actions.push(`${sym}: price unavailable, skipped`);
@@ -2464,6 +2491,9 @@ export async function monitorTick(settings: Settings): Promise<string[]> {
       }
     }
   }
+
+  // back to the global settings for the account-wide work below
+  settings = baseSettings;
 
   // Protective orders outlive the position they were placed for when a close
   // happens outside this app (manual close, liquidation, a stop firing). They

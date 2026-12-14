@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { adminAuthMode, requireAdmin } from "@/lib/auth";
 import { getStateBundle, hasDurableStore, storeHealth } from "@/lib/store";
+import { profileLabel } from "@/lib/profiles";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -80,7 +81,13 @@ async function buildState() {
       allowedChats: settings.telegram.allowedChats.length,
       pionexKeys: exchangeKeys,
     },
-    positions,
+    // each position carries the name of the group profile it trades under
+    positions: Object.fromEntries(
+      Object.entries(positions).map(([k, p]) => [
+        k,
+        { ...p, profileLabel: profileLabel(settings, (p as any).profile) },
+      ])
+    ),
     signals: signals.slice(0, 100),
     orders: orders.slice(0, 100),
   });

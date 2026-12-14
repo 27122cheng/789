@@ -4,6 +4,78 @@ import { useCallback, useEffect, useState } from "react";
 import { apiFetch, getStoredPassword } from "../client";
 import LoginPanel from "../LoginPanel";
 
+/** One group's overrides as the form holds them: strings, "" = use global. */
+interface GroupRow {
+  id: string;
+  match: string;
+  label: string;
+  fixedUsdt: string;
+  levDefault: string;
+  levMax: string;
+  levWhenUnspecified: string;
+  entryType: string;
+  maxDrift: string;
+  entryDelay: string;
+  entryTimeout: string;
+}
+
+const EMPTY_ROW = (): GroupRow => ({
+  id: `g${Date.now()}${Math.random().toString(36).slice(2, 6)}`,
+  match: "", label: "", fixedUsdt: "", levDefault: "", levMax: "",
+  levWhenUnspecified: "", entryType: "", maxDrift: "", entryDelay: "", entryTimeout: "",
+});
+
+const str = (v: unknown) => (v === undefined || v === null ? "" : String(v));
+
+function rowFromProfile(p: any): GroupRow {
+  const t = p.trading ?? {};
+  return {
+    id: p.id, match: p.match ?? "", label: p.label ?? "",
+    fixedUsdt: str(t.sizing?.fixedUsdt),
+    levDefault: str(t.leverage?.default),
+    levMax: str(t.leverage?.max),
+    levWhenUnspecified: str(t.leverage?.whenUnspecified),
+    entryType: str(t.orders?.entryType),
+    maxDrift: str(t.orders?.maxEntryDeviationPercent),
+    entryDelay: str(t.orders?.entryDelaySeconds),
+    entryTimeout: str(t.orders?.entryTimeoutHours),
+  };
+}
+
+/** Only filled-in fields become overrides; a blank one keeps the global value. */
+function profileFromRow(r: GroupRow): any {
+  const num = (v: string) => (v.trim() === "" ? undefined : Number(v));
+  const txt = (v: string) => (v.trim() === "" ? undefined : v.trim());
+  const prune = (o: any): any => {
+    const out: any = {};
+    for (const [k, v] of Object.entries(o)) {
+      if (v && typeof v === "object") {
+        const inner = prune(v);
+        if (Object.keys(inner).length) out[k] = inner;
+      } else if (v !== undefined && !(typeof v === "number" && Number.isNaN(v))) {
+        out[k] = v;
+      }
+    }
+    return out;
+  };
+  return {
+    id: r.id, match: r.match.trim(), label: r.label.trim(),
+    trading: prune({
+      sizing: { fixedUsdt: num(r.fixedUsdt) },
+      leverage: {
+        default: num(r.levDefault), max: num(r.levMax),
+        whenUnspecified: txt(r.levWhenUnspecified),
+      },
+      orders: {
+        entryType: txt(r.entryType),
+        maxEntryDeviationPercent: num(r.maxDrift),
+        entryDelaySeconds: num(r.entryDelay),
+        entryTimeoutHours: num(r.entryTimeout),
+      },
+    }),
+  };
+}
+
 export default function SettingsPage() {
   const [authed, setAuthed] = useState(false);
   const [monitorInfo, setMonitorInfo] = useState<{ url: string; secret: string } | null>(null);
@@ -61,6 +133,9 @@ export default function SettingsPage() {
   const [beOffset, setBeOffset] = useState(0.2);
   const [requireEntrySl, setRequireEntrySl] = useState(true);
   const [ignoreKeywords, setIgnoreKeywords] = useState("");
+  const [groups, setGroups] = useState<GroupRow[]>([]);
+  const setGroup = (i: number, patch: Partial<GroupRow>) =>
+    setGroups((gs) => gs.map((g, j) => (j === i ? { ...g, ...patch } : g)));
 
   const load = useCallback(async () => {
     const { status, body } = await apiFetch("/api/settings");
@@ -125,6 +200,7 @@ export default function SettingsPage() {
     setBeOffset(s.trading.trailing.breakevenOffsetPercent ?? 0.2);
     setRequireEntrySl(s.trading.risk.requireEntryAndSl !== false);
     setIgnoreKeywords((s.filters.ignoreKeywords ?? []).join(", "));
+    setGroups((s.groupProfiles ?? []).map(rowFromProfile));
   }, []);
 
   useEffect(() => {
@@ -208,6 +284,7 @@ export default function SettingsPage() {
           },
         },
         filters: { ignoreKeywords: splitList(ignoreKeywords) },
+        groupProfiles: groups.filter((g) => g.match.trim()).map(profileFromRow),
       }),
     });
     setSaving(false);
@@ -652,6 +729,94 @@ export default function SettingsPage() {
         </div>
         <label>忽略關鍵字（訊息含任一關鍵字即過濾，逗號分隔）— 用來擋數據公布、新聞、廣告</label>
         <textarea value={ignoreKeywords} onChange={(e) => setIgnoreKeywords(e.target.value)} />
+      </div>
+
+      <div className="panel">
+        <h2>各群組交易設定</h2>
+        <p className="hint">
+          不同群組的訊號可以用不同的本金、槓桿與進場規則。<b>留空的欄位沿用上面的全域設定</b>，
+          只填想不一樣的就好。這筆交易用哪個群組的設定開倉，之後的監控（逾時、止盈止損管理）就一直用同一套，
+          中途改設定不會影響已開的單。
+          有設定的群組會<b>自動視為監聽群組</b>，不用再另外加進上面的清單。
+        </p>
+        {groups.map((g, i) => (
+          <div key={g.id} style={{ border: "1px solid var(--border)", borderRadius: 8, padding: 12, marginBottom: 12 }}>
+            <div className="row">
+              <div>
+                <label>群組（名稱、@username 或數字 id）</label>
+                <input type="text" value={g.match} placeholder="賺錢錢"
+                       onChange={(e) => setGroup(i, { match: e.target.value })} />
+              </div>
+              <div>
+                <label>顯示名稱（可空）</label>
+                <input type="text" value={g.label} placeholder="快進快出"
+                       onChange={(e) => setGroup(i, { label: e.target.value })} />
+              </div>
+            </div>
+            <div className="row">
+              <div>
+                <label>本金（固定金額 USDT）</label>
+                <input type="number" value={g.fixedUsdt} placeholder={`全域 ${fixedUsdt}`}
+                       onChange={(e) => setGroup(i, { fixedUsdt: e.target.value })} />
+              </div>
+              <div>
+                <label>預設槓桿（倍）</label>
+                <input type="number" value={g.levDefault} placeholder={`全域 ${levDefault}`}
+                       onChange={(e) => setGroup(i, { levDefault: e.target.value })} />
+              </div>
+              <div>
+                <label>槓桿上限（倍）</label>
+                <input type="number" value={g.levMax} placeholder={`全域 ${levMax}`}
+                       onChange={(e) => setGroup(i, { levMax: e.target.value })} />
+              </div>
+            </div>
+            <div className="row">
+              <div>
+                <label>訊號沒寫槓桿時</label>
+                <select value={g.levWhenUnspecified}
+                        onChange={(e) => setGroup(i, { levWhenUnspecified: e.target.value })}>
+                  <option value="">沿用全域</option>
+                  <option value="max">用槓桿上限</option>
+                  <option value="default">用預設槓桿</option>
+                </select>
+              </div>
+              <div>
+                <label>進場單類型</label>
+                <select value={g.entryType} onChange={(e) => setGroup(i, { entryType: e.target.value })}>
+                  <option value="">沿用全域</option>
+                  <option value="market">市價</option>
+                  <option value="limit">限價（信號的入場價）</option>
+                </select>
+              </div>
+              <div>
+                <label>現價偏離上限 %</label>
+                <input type="number" step={0.1} value={g.maxDrift} placeholder={`全域 ${maxDrift}`}
+                       onChange={(e) => setGroup(i, { maxDrift: e.target.value })} />
+              </div>
+            </div>
+            <div className="row">
+              <div>
+                <label>延後掛單秒數</label>
+                <input type="number" value={g.entryDelay} placeholder={`全域 ${entryDelay}`}
+                       onChange={(e) => setGroup(i, { entryDelay: e.target.value })} />
+              </div>
+              <div>
+                <label>掛單逾時（小時）</label>
+                <input type="number" value={g.entryTimeout} placeholder={`全域 ${entryTimeout}`}
+                       onChange={(e) => setGroup(i, { entryTimeout: e.target.value })} />
+              </div>
+              <div style={{ display: "flex", alignItems: "flex-end" }}>
+                <button className="secondary"
+                        onClick={() => setGroups((gs) => gs.filter((_, j) => j !== i))}>
+                  刪除這個群組設定
+                </button>
+              </div>
+            </div>
+          </div>
+        ))}
+        <button className="secondary" onClick={() => setGroups((gs) => [...gs, EMPTY_ROW()])}>
+          ＋ 新增群組設定
+        </button>
       </div>
 
       <button onClick={save} disabled={saving}>{saving ? "儲存中..." : "儲存設定"}</button>

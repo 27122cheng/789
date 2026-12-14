@@ -346,7 +346,12 @@ export default function Dashboard() {
               <tbody>
                 {positions.map((p) => (
                   <tr key={p.symbol}>
-                    <td className="mono">{p.symbol}</td>
+                    <td className="mono">
+                      {p.symbol}
+                      {p.profileLabel ? (
+                        <div className="hint" style={{ margin: 0, fontSize: 11 }}>{p.profileLabel}</div>
+                      ) : null}
+                    </td>
                     <SideCell side={p.side} />
                     <td>{p.leverage}x</td>
                     <td className="mono">{p.entryPrice?.toFixed(6)}</td>

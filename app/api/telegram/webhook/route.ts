@@ -11,6 +11,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { handleIncomingMessage } from "@/lib/executor";
 import { appendWebhookEvent, getSettings } from "@/lib/store";
 import { chatAllowed, deriveWebhookSecret } from "@/lib/telegram";
+import { findProfile } from "@/lib/profiles";
 import { WebhookEvent } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -124,7 +125,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true });
     }
 
-    if (!chatAllowed(message.chat, settings.telegram.allowedChats)) {
+    if (
+      !chatAllowed(message.chat, settings.telegram.allowedChats) &&
+      !findProfile(settings, message.chat)
+    ) {
       ev.outcome = "chat_not_allowed";
       ev.detail =
         `chat ${message.chat.id} (${message.chat.title ?? message.chat.username ?? "?"}) ` +
@@ -143,6 +147,8 @@ export async function POST(req: NextRequest) {
       text,
       {
         chatId: String(message.chat.id),
+        chatTitle: message.chat.title ?? null,
+        chatUsername: message.chat.username ?? null,
         messageId: message.message_id,
         timestamp: message.date * 1000,
       },
