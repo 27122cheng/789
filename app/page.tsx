@@ -77,7 +77,7 @@ export default function Dashboard() {
 
   async function deletePosition(p: any) {
     const restingCount =
-      (p.pendingEntry?.mode === "limit_order" ? 1 : 0) +
+      (p.pendingEntry?.mode === "limit_order" || p.pendingEntry?.mode === "trigger_order" ? 1 : 0) +
       (p.pendingAdds ?? []).filter((a: any) => a?.orderId).length;
     const held = p.qty > 0;
     if (
@@ -370,7 +370,9 @@ export default function Dashboard() {
                     <td>{p.addCount}</td>
                     <td>
                       {p.pendingEntry
-                        ? p.pendingEntry.mode === "limit_order"
+                        ? p.pendingEntry.mode === "trigger_order"
+                          ? "⏳ 條件單（等價格穿過） "
+                          : p.pendingEntry.mode === "limit_order"
                           ? "⏳ 掛單中 "
                           : p.pendingEntry.mode === "scheduled"
                             ? `⏳ 等待延遲${

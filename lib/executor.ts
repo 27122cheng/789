@@ -172,6 +172,20 @@ function isPermissionDenied(msg: string): boolean {
   );
 }
 
+/** Withdraws a position's unfilled entry from the exchange - a resting limit
+ *  order or a conditional one. Throws when the cancel fails, so callers do not
+ *  drop the record while the order can still fill. */
+async function cancelPendingEntry(client: ExchangeClient, pos: Position): Promise<void> {
+  const pe = pos.pendingEntry;
+  if (!pe?.orderId || pos.dryRun) return;
+  const venue = client.perpSymbol(pos.symbol);
+  if (pe.mode === "trigger_order" && client.cancelStopOrderIds) {
+    await client.cancelStopOrderIds([{ symbol: venue, algoId: String(pe.orderId) }]);
+  } else if (pe.mode === "limit_order") {
+    await client.cancelOrder(venue, String(pe.orderId));
+  }
+}
+
 /** Why a market fill at `price` should NOT happen for a signal that wanted
  *  `entry`, or null when it may. Absolute drift in either direction counts: a
  *  price past the entry in the favourable direction is just as likely to mean
@@ -373,7 +387,7 @@ async function placeEntry(
   symbol: string,
   side: "long" | "short",
   sizeUsdt: number,
-  entryType: "market" | "limit",
+  entryType: "market" | "limit" | "trigger",
   limitPrice: number | null,
   refPrice: number | null,
   leverage?: number,
@@ -459,9 +473,21 @@ async function placeEntry(
       : undefined;
   let attached = !!attach;
   let resp: Awaited<ReturnType<typeof client.placeOrder>>;
-  const send = (withAttach: boolean) => {
+  const send = async (withAttach: boolean) => {
     const common = { symbol: perp, side: apiSide, size: qtyStr } as const;
     const extra = withAttach && attach ? { attach } : {};
+    if (entryType === "trigger" && limitPrice) {
+      if (!client.placeTriggerOrder) throw new Error("此交易所不支援條件單");
+      const trig =
+        f.quoteDecimals == null ? String(limitPrice) : limitPrice.toFixed(f.quoteDecimals);
+      // only the stop rides along; the full target plan is laid on the fill
+      const algoId = await client.placeTriggerOrder({
+        ...common,
+        triggerPrice: trig,
+        stopLoss: withAttach ? attach?.stopLoss ?? null : null,
+      });
+      return { orderId: algoId, raw: {} };
+    }
     if (entryType === "limit" && limitPrice) {
       // align the limit price to the price step to pass the PRICE filter
       const priceStr =
@@ -970,6 +996,7 @@ export async function executeSignal(
           symbol: sym,
           side: signal.side,
           profile: signal.profile,
+          entryTrigger: !!signal.entryTrigger,
           leverage,
           sizeUsdt,
           stopLoss: slForRisk,
@@ -1090,7 +1117,9 @@ export async function executeSignal(
             orderIds: [],
             pendingEntry: {
               target: aligned.entry,
-              dir: refPrice >= aligned.entry ? "down" : "up",
+              dir: signal.entryTrigger
+                ? (signal.side === "short" ? "down" : "up")
+                : refPrice >= aligned.entry ? "down" : "up",
               mode: "scheduled",
               orderId: null,
               qty: sizeUsdt / aligned.entry,
@@ -1107,11 +1136,78 @@ export async function executeSignal(
           return;
         }
 
+        // A STOP entry ("突破觸發・停損買進，價格穿過才成交"): it may only fill once
+        // price CROSSES the entry. A resting limit is the opposite instruction -
+        // the entry sits on the far side of the market, so a limit there fills
+        // immediately at the current price. It goes out as a conditional order
+        // instead, whatever entryType says; without one the monitor watches
+        // the level and enters at market on the cross, which is the same rule.
+        if (signal.entryTrigger && aligned.entry != null && livePrice != null) {
+          // a stop entry's direction is the trade's own: a short triggers on
+          // the fall through the entry, a long on the rise through it
+          const dir: "up" | "down" = signal.side === "short" ? "down" : "up";
+          const crossed = dir === "down" ? livePrice <= aligned.entry : livePrice >= aligned.entry;
+          if (!crossed) {
+            const risk = slForRisk != null ? Math.abs(aligned.entry - slForRisk) : null;
+            let mode: "trigger_order" | "watch" = "watch";
+            let orderId: string | null = null;
+            let pendQty = sizeUsdt / aligned.entry;
+            let note =
+              `條件單：等價格穿過 ${aligned.entry} 才進場（現價 ${livePrice}）` +
+              (live ? "；此交易所不支援條件單，改由系統盯價、穿過時市價進場" : "");
+            if (live && client.placeTriggerOrder) {
+              try {
+                const r = await placeEntry(
+                  client, true, sym, signal.side, sizeUsdt, "trigger", aligned.entry, livePrice,
+                  leverage, settings.trading.orders.belowMinSize ?? "lift",
+                  settings.trading.orders.exchangeStops
+                    ? { stopLoss: slForRisk, takeProfits: [] }
+                    : undefined
+                );
+                mode = "trigger_order";
+                orderId = r.orderIds[0] ?? null;
+                pendQty = r.qty;
+                note =
+                  `已在 ${venueName(settings)} 掛條件單：價格穿過 ${aligned.entry} 時市價進場` +
+                  `（現價 ${livePrice}）` +
+                  (r.attached ? "；止損已附帶，止盈於成交後掛上" : "；止盈止損於成交後掛上") +
+                  levNote;
+              } catch (err) {
+                const emsg = (err as Error).message;
+                await record("open",
+                  { symbol: sym, side: signal.side, sizeUsdt, qty: 0, price: aligned.entry, leverage },
+                  live, false,
+                  `${venueName(settings)} 條件單被拒 @ ${aligned.entry}：` +
+                    `${emsg}${okxCodeHint(emsg) ?? ""} → 略過這筆，不進場`);
+                return;
+              }
+            }
+            positions[sym] = {
+              ...common,
+              entryPrice: aligned.entry,
+              qty: 0,
+              originalQty: 0,
+              initialRisk: risk,
+              rTargets: mkR(risk),
+              orderIds: orderId ? [orderId] : [],
+              pendingEntry: { target: aligned.entry, dir, mode, orderId, qty: pendQty },
+            };
+            await savePositions(positions);
+            await setCooldown(sym, Date.now());
+            await record("open",
+              { symbol: sym, side: signal.side, sizeUsdt, qty: 0, price: aligned.entry, leverage },
+              live, true, note, orderId ? [orderId] : []);
+            return;
+          }
+          // already crossed: the condition is met, so it enters at market below
+          // (and the drift guard decides whether it crossed too far)
+        }
+
         // entryType "limit" + a target the market hasn't reached yet: rest a
         // REAL limit order at the signal's entry price so it fills at exactly
         // that price. If the venue rejects it, the trade is skipped by default -
         // see orders.limitRejected.
-        if (entryType === "limit" && aligned.entry != null && refPrice != null) {
+        if (entryType === "limit" && aligned.entry != null && refPrice != null && !signal.entryTrigger) {
           const dir: "up" | "down" = refPrice >= aligned.entry ? "down" : "up";
           const reached = dir === "down" ? refPrice <= aligned.entry : refPrice >= aligned.entry;
           if (!reached) {
@@ -1401,6 +1497,16 @@ export async function executeSignal(
             live, true, "沒有這個幣種的持倉（開倉訊號當時可能被擋下或未收到）→ 忽略");
           return;
         }
+        if (pos.pendingEntry && pos.qty <= 0) {
+          // never filled: withdraw the waiting entry so it cannot fill later
+          if (live) await cancelPendingEntry(client, pos);
+          delete positions[sym];
+          await savePositions(positions);
+          await record("close",
+            { symbol: sym, side: pos.side, sizeUsdt: pos.sizeUsdt, qty: 0, price: null, leverage: pos.leverage },
+            live && !pos.dryRun, true, "訊號結束：進場單尚未成交 → 已撤回，未持倉");
+          return;
+        }
         const exitPx = (await fetchPriceSafe(client, sym, pos.entryPrice)) ?? pos.entryPrice;
         const ids = await closeQty(client, live, pos, pos.qty);
         if (live && !pos.dryRun && client.cancelStopOrders) {
@@ -1423,6 +1529,10 @@ export async function executeSignal(
         // records, and record nothing new.
         if (live) {
           await client.cancelAllOrders(client.perpSymbol(sym));
+          // a conditional entry is an algo order, not in the regular book
+          if (pos?.pendingEntry?.mode === "trigger_order") {
+            await cancelPendingEntry(client, pos);
+          }
           if (client.cancelStopOrders) {
             await client.cancelStopOrders(client.perpSymbol(sym)).catch(() => {});
           }
@@ -1552,6 +1662,37 @@ async function placeDeferredEntry(
         ),
       }
     : undefined;
+
+  // a stop entry still short of its level: the conditional order goes out now
+  if (pos.entryTrigger && !reached) {
+    if (!isLiveOrder || !client.placeTriggerOrder) {
+      pos.pendingEntry = { target, dir, mode: "watch", orderId: null, qty: pos.pendingEntry!.qty, placeAt: null };
+      return `延後時間到，改由系統盯價：穿過 ${target} 時市價進場`;
+    }
+    try {
+      const r = await placeEntry(
+        client, true, sym, pos.side, pos.sizeUsdt, "trigger", target, price,
+        pos.leverage, settings.trading.orders.belowMinSize ?? "lift",
+        protect ? { stopLoss: protect.stopLoss, takeProfits: [] } : undefined
+      );
+      pos.pendingEntry = {
+        target, dir, mode: "trigger_order",
+        orderId: r.orderIds[0] ?? null, qty: r.qty, placeAt: null,
+      };
+      pos.orderIds = r.orderIds;
+      await record("open",
+        { symbol: sym, side: pos.side, sizeUsdt: pos.sizeUsdt, qty: 0, price: target, leverage: pos.leverage },
+        true, true, `延後時間到 → 已掛條件單：價格穿過 ${target} 時市價進場`, r.orderIds);
+      return `延後時間到，已掛條件單 @ ${target}（現價 ${price}）`;
+    } catch (err) {
+      const emsg = (err as Error).message;
+      pos.pendingEntry = null; // caller drops the position
+      await record("open",
+        { symbol: sym, side: pos.side, sizeUsdt: pos.sizeUsdt, qty: 0, price: target, leverage: pos.leverage },
+        true, false, `延後時間到但條件單被拒：${emsg}${okxCodeHint(emsg) ?? ""} → 略過這筆`);
+      return `延後時間到但條件單被拒（${emsg}）→ 略過`;
+    }
+  }
 
   // still short of the level: rest the limit order the delay was holding back
   if (entryType === "limit" && !reached) {
@@ -1755,6 +1896,9 @@ export async function dropPosition(
   if (pos.pendingEntry?.mode === "limit_order" && pos.pendingEntry.orderId) {
     restingIds.push(String(pos.pendingEntry.orderId));
   }
+  const trigger = pos.pendingEntry?.mode === "trigger_order" && pos.pendingEntry.orderId
+    ? String(pos.pendingEntry.orderId)
+    : null;
   for (const add of pos.pendingAdds ?? []) {
     if (add.orderId) restingIds.push(String(add.orderId));
   }
@@ -1762,9 +1906,17 @@ export async function dropPosition(
   let cancelledEntry = false;
   const failed: string[] = [];
   let warning: string | null = null;
-  if (restingIds.length && isLive(settings) && !pos.dryRun) {
+  if ((restingIds.length || trigger) && isLive(settings) && !pos.dryRun) {
     const client = makeClient(settings);
     const venue = client.perpSymbol(symbol);
+    if (trigger) {
+      try {
+        await cancelPendingEntry(client, pos);
+        cancelledEntry = true;
+      } catch (err) {
+        failed.push(`條件單 ${trigger}（${(err as Error).message}）`);
+      }
+    }
     for (const id of restingIds) {
       try {
         await client.cancelOrder(venue, id);
@@ -1798,7 +1950,7 @@ export async function dropPosition(
     message:
       `手動從網站刪除持倉紀錄` +
       (cancelledEntry
-        ? `，並取消交易所的掛單 ${restingIds.length - failed.length} 筆`
+        ? `，並取消交易所的掛單 ${restingIds.length + (trigger ? 1 : 0) - failed.length} 筆`
         : "") +
       (pos.qty > 0 ? "（交易所上的真實持倉與止盈止損未更動）" : "") +
       (warning ? `；⚠️ ${warning}` : ""),
@@ -1933,6 +2085,11 @@ export async function monitorTick(baseSettings: Settings): Promise<string[]> {
         pos.pendingEntry = null;
         changed = true;
         actions.push(`${sym}: 交易所已有持倉，同步為已成交（${real.qty} @ ${pos.entryPrice}）`);
+        // a triggered stop entry carried only its stop; lay the full plan now
+        if (pos.entryTrigger) {
+          const note = await syncExchangeStops(client, settings, live, pos);
+          if (note) actions.push(`${sym}: ${note}`);
+        }
         await record("open",
           { symbol: sym, side: pos.side, sizeUsdt: pos.sizeUsdt, qty: real.qty, price: pos.entryPrice, leverage: pos.leverage },
           true, true, `與交易所同步：持倉 ${real.qty} @ ${pos.entryPrice}`);
@@ -1961,9 +2118,17 @@ export async function monitorTick(baseSettings: Settings): Promise<string[]> {
         // is: dropping the record while the order still rests would leave it to
         // fill hours later into a position nothing manages. A failed cancel
         // therefore keeps the position for another tick instead of orphaning it.
-        if (live && !pos.dryRun && mode === "limit_order") {
+        if (live && !pos.dryRun && (mode === "limit_order" || mode === "trigger_order")) {
           try {
-            await client.cancelAllOrders(client.perpSymbol(sym));
+            if (mode === "trigger_order") {
+              if (pos.pendingEntry.orderId && client.cancelStopOrderIds) {
+                await client.cancelStopOrderIds([
+                  { symbol: client.perpSymbol(sym), algoId: String(pos.pendingEntry.orderId) },
+                ]);
+              }
+            } else {
+              await client.cancelAllOrders(client.perpSymbol(sym));
+            }
           } catch (err) {
             actions.push(
               `${sym}: 逾時撤單失敗（${(err as Error).message}），保留追蹤，下次再試`
@@ -1979,6 +2144,28 @@ export async function monitorTick(baseSettings: Settings): Promise<string[]> {
           live && !pos.dryRun, true,
           `掛單 ${hours} 小時未成交 → 已撤單並移除追蹤（進場價 ${target}）`);
         continue;
+      }
+
+      // A conditional entry rests off-book. Its fill is picked up above, when
+      // the exchange shows the position; here only a trigger that died - was
+      // cancelled, or fired and had its market order refused - is cleared.
+      if (mode === "trigger_order") {
+        const oid = pos.pendingEntry.orderId;
+        const st = oid && client.getTriggerState
+          ? await client.getTriggerState(client.perpSymbol(sym), String(oid))
+          : null;
+        if (st === "canceled" || st === "order_failed") {
+          delete positions[sym];
+          changed = true;
+          actions.push(`${sym}: 條件單${st === "canceled" ? "已被取消" : "觸發但下單失敗"} → 移除追蹤`);
+          await record("cancel",
+            { symbol: sym, side: pos.side, sizeUsdt: pos.sizeUsdt, qty: 0, price: target, leverage: pos.leverage },
+            true, st === "canceled",
+            st === "canceled"
+              ? `條件單在交易所被取消（未觸發）→ 移除追蹤，未持倉`
+              : `條件單已觸發，但市價單被交易所拒絕（多半是保證金不足）→ 未進場，移除追蹤`);
+        }
+        continue; // live / effective (fill not visible yet) / unreadable: wait
       }
 
       // Deferred by orders.entryDelaySeconds: nothing is on the exchange yet.

@@ -760,6 +760,64 @@ export class OkxClient implements ExchangeClient {
     return items.length;
   }
 
+  async placeTriggerOrder(opts: {
+    symbol: string;
+    side: "BUY" | "SELL";
+    size: string;
+    triggerPrice: string;
+    stopLoss?: number | null;
+  }): Promise<string> {
+    const info = await this.infoFor(opts.symbol);
+    if (!info) throw new OkxApiError(NO_CONTRACT + opts.symbol, "NO_CONTRACT");
+    const dec = decimalsOf(info.tickSz) ?? 8;
+    const body: Record<string, unknown> = {
+      instId: opts.symbol,
+      tdMode: this.tdMode,
+      side: opts.side.toLowerCase(),
+      ordType: "trigger",
+      sz: this.szFromBase(info, Number(opts.size)),
+      triggerPx: opts.triggerPrice,
+      triggerPxType: "last",
+      orderPx: "-1", // market once triggered
+    };
+    if ((await this.posMode()) === "long_short_mode") {
+      body.posSide = opts.side === "BUY" ? "long" : "short";
+    }
+    if (opts.stopLoss != null && opts.stopLoss > 0) {
+      body.attachAlgoOrds = [{
+        slTriggerPx: opts.stopLoss.toFixed(dec),
+        slTriggerPxType: SL_TRIGGER_TYPE,
+        slOrdPx: "-1",
+      }];
+    }
+    let rows: any[];
+    try {
+      rows = await this.request("POST", "/api/v5/trade/order-algo", {}, body);
+    } catch (e) {
+      const msg = (e as Error).message;
+      if (body.attachAlgoOrds && ATTACH_REJECT_RE.test(msg)) throw new AttachRejectedError(msg);
+      throw e;
+    }
+    const first = rows[0] ?? {};
+    if (first.sCode !== undefined && String(first.sCode) !== "0") {
+      const msg = `OKX API error (${first.sCode}): ${first.sMsg ?? ""}`;
+      if (body.attachAlgoOrds && ATTACH_REJECT_RE.test(msg)) throw new AttachRejectedError(msg);
+      throw new OkxApiError(msg, String(first.sCode), first);
+    }
+    if (!first.algoId) throw new OkxApiError("OKX 沒有回傳條件單 algoId");
+    return String(first.algoId);
+  }
+
+  async getTriggerState(instId: string, algoId: string): Promise<string | null> {
+    try {
+      const rows = await this.request("GET", "/api/v5/trade/order-algo", { algoId });
+      const st = rows[0]?.state;
+      return st ? String(st) : null;
+    } catch {
+      return null;
+    }
+  }
+
   async cancelOrder(instId: string, orderId: string): Promise<unknown> {
     return this.request("POST", "/api/v5/trade/cancel-order", {}, {
       instId, ordId: orderId,

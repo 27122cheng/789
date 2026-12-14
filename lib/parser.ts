@@ -132,6 +132,11 @@ const SL_MOVE_MARKERS =
 // The provider labels a finished trade outright. This wins over everything
 // else in the body - a close reason may itself mention 止盈 or 止損上移.
 const TRADE_END_MARKERS = /交易結束|交易结束/;
+// A stop entry: the order may only fill once price crosses the entry, so it
+// must go out as a conditional order, never as a resting limit (which, being
+// on the far side of the market, would fill immediately).
+const STOP_ENTRY_MARKERS =
+  /突破觸發|突破触发|停損買進|停損賣出|停损买进|停损卖出|止損買入|止损买入|價格穿過才成交|价格穿过才成交|條件單進場|条件单进场|stop[\s-]?entry/i;
 // messages reporting a finished trade (must not be read as a fresh open)
 const CLOSED_MARKERS =
   /已平倉|已平仓|已止盈|已止損|已止损|止盈.{0,6}(?:觸及|触及|達成|达成)|(?:觸及|触及|達成|达成).{0,6}止盈|獲利了結|获利了结|獲利離場|获利离场/;
@@ -480,6 +485,7 @@ export function parseSignal(
     leverage: extractLeverage(norm),
     entryPrice: addLimit ?? entry.low,
     entryPriceHigh: addLimit != null ? null : entry.high,
+    entryTrigger: action === "open" && STOP_ENTRY_MARKERS.test(norm),
     takeProfits,
     takeProfitPercents: action === "open" ? extractTakeProfitPercents(norm) : [],
     stopLoss,

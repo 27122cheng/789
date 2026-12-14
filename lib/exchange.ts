@@ -115,6 +115,24 @@ export interface ExchangeClient {
   >;
   cancelStopOrderIds?(items: { symbol: string; algoId: string }[]): Promise<number>;
 
+  /** A conditional ENTRY: rests off-book and sends a market order only once
+   *  the price crosses `triggerPrice` - a stop-entry ("突破觸發・停損買進"). A
+   *  plain limit order cannot express this: a sell limit below the market (or
+   *  a buy limit above it) fills immediately at the current price. Returns the
+   *  algo id; cancel it with cancelStopOrderIds. Only the stop-loss is
+   *  attached; the full target plan is laid once the position exists. */
+  placeTriggerOrder?(opts: {
+    symbol: string;
+    side: "BUY" | "SELL";
+    size: string;            // base-asset quantity
+    triggerPrice: string;
+    stopLoss?: number | null;
+  }): Promise<string>;
+  /** "live" (waiting), "effective" (triggered - an order was sent),
+   *  "canceled", "order_failed" (triggered but the order was refused), or
+   *  null when it cannot be read. */
+  getTriggerState?(venueSymbol: string, algoId: string): Promise<string | null>;
+
   /** The positions the exchange actually holds. The exchange is the source of
    *  truth: an order can fill while this app is not running, so the tracker
    *  must be able to reconcile against reality rather than only against the

@@ -15,6 +15,9 @@ export interface ParsedSignal {
   leverage: number | null;
   entryPrice: number | null;
   entryPriceHigh: number | null;
+  /** the entry is a STOP entry: fill only once price crosses the entry level
+   *  (「突破觸發・停損買進，價格穿過才成交」), never by resting at it */
+  entryTrigger?: boolean;
   takeProfits: number[];
   // What share of the position each target closes, when the provider spells it
   // out (「止盈一：$X (1.5R，減倉 60%)」). null where it does not, and empty when
@@ -97,7 +100,9 @@ export interface Position {
     //   "limit_order" - a real resting order sits on the exchange
     //   "watch"       - no exchange order; the monitor enters at market on touch
     //   "scheduled"   - nothing placed yet, waiting for `placeAt`
-    mode: "limit_order" | "watch" | "scheduled";
+    //   "trigger_order" - a conditional entry rests on the exchange (orderId =
+    //                     algo id) and market-fills when price crosses `target`
+    mode: "limit_order" | "watch" | "scheduled" | "trigger_order";
     orderId: string | null;
     qty: number;              // size submitted / to submit
     /** For "scheduled": when the order may be placed, measured from the
@@ -111,6 +116,8 @@ export interface Position {
   /** the group profile this trade was opened under; the monitor manages it
    *  with that profile's settings for its whole life */
   profile?: string;
+  /** opened from a stop-entry signal: the entry must be a conditional order */
+  entryTrigger?: boolean;
 }
 
 export interface OrderRecord {
