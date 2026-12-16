@@ -144,3 +144,12 @@ describe("trading with a group profile", () => {
     expect(rec?.message).toMatch(/1 小時未成交/);
   });
 });
+
+describe("stop-entry fill price per group", () => {
+  it("a group can choose market fills while the global default stays at entry", () => {
+    const s = base();
+    s.groupProfiles[0].trading = { orders: { triggerOrderPrice: "market" } };
+    expect(s.trading.orders.triggerOrderPrice).toBe("entry");
+    expect(applyProfile(s, "scalp").trading.orders.triggerOrderPrice).toBe("market");
+  });
+});

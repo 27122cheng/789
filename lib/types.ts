@@ -18,6 +18,10 @@ export interface ParsedSignal {
   /** the entry is a STOP entry: fill only once price crosses the entry level
    *  (「突破觸發・停損買進，價格穿過才成交」), never by resting at it */
   entryTrigger?: boolean;
+  /** how the SIGNAL says to enter, when it says: "market" for 「(市價)」,
+   *  "limit" for a pullback 「(回踩)」 that waits at the entry price. Overrides
+   *  the configured entry type for this one trade; null = not stated. */
+  entryMode?: "market" | "limit" | null;
   takeProfits: number[];
   // What share of the position each target closes, when the provider spells it
   // out (「止盈一：$X (1.5R，減倉 60%)」). null where it does not, and empty when

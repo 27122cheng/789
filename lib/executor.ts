@@ -994,7 +994,10 @@ export async function executeSignal(
         // honest null rather than a price that happens to equal the entry.
         const livePrice = await fetchPriceSafe(client, sym, null);
         const refPrice = livePrice ?? aligned.entry;
-        const entryType = settings.trading.orders.entryType;
+        // the signal's own 「(市價)」/「(回踩)」 wins over the configured default:
+        // a pullback entered at market is a chase, a market call left resting
+        // at its price may never fill
+        const entryType = signal.entryMode ?? settings.trading.orders.entryType;
         const maxAdds = settings.trading.risk.maxAddsPerPosition;
         const slForRisk = settings.trading.orders.attachStopLoss ? aligned.stopLoss : null;
         const rt = settings.trading.orders.rTakeProfit;

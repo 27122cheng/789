@@ -132,6 +132,18 @@ const SL_MOVE_MARKERS =
 // The provider labels a finished trade outright. This wins over everything
 // else in the body - a close reason may itself mention 止盈 or 止損上移.
 const TRADE_END_MARKERS = /交易結束|交易结束/;
+// How the entry line says to get in. Read from that line only, so wording
+// elsewhere in the message (a 回踩 in the commentary) cannot flip it.
+const ENTRY_LINE_RE = /^.*(?:進場|进场|入場|入场|entry).*$/im;
+const MARKET_ENTRY_RE = /市價|市价|現價進場|现价进场|立即進場|立即进场|\bmarket\b/i;
+const PULLBACK_ENTRY_RE = /回踩|回調|回调|回落|回測|回测|掛單|挂单|限價|限价|\blimit\b/i;
+
+function extractEntryMode(norm: string): "market" | "limit" | null {
+  const line = norm.match(ENTRY_LINE_RE)?.[0] ?? "";
+  if (PULLBACK_ENTRY_RE.test(line)) return "limit";
+  if (MARKET_ENTRY_RE.test(line)) return "market";
+  return null;
+}
 // A stop entry: the order may only fill once price crosses the entry, so it
 // must go out as a conditional order, never as a resting limit (which, being
 // on the far side of the market, would fill immediately).
@@ -486,6 +498,7 @@ export function parseSignal(
     entryPrice: addLimit ?? entry.low,
     entryPriceHigh: addLimit != null ? null : entry.high,
     entryTrigger: action === "open" && STOP_ENTRY_MARKERS.test(norm),
+    entryMode: action === "open" && !STOP_ENTRY_MARKERS.test(norm) ? extractEntryMode(norm) : null,
     takeProfits,
     takeProfitPercents: action === "open" ? extractTakeProfitPercents(norm) : [],
     stopLoss,

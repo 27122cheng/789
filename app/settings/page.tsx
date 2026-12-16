@@ -17,12 +17,14 @@ interface GroupRow {
   maxDrift: string;
   entryDelay: string;
   entryTimeout: string;
+  triggerPrice: string;
 }
 
 const EMPTY_ROW = (): GroupRow => ({
   id: `g${Date.now()}${Math.random().toString(36).slice(2, 6)}`,
   match: "", label: "", fixedUsdt: "", levDefault: "", levMax: "",
   levWhenUnspecified: "", entryType: "", maxDrift: "", entryDelay: "", entryTimeout: "",
+  triggerPrice: "",
 });
 
 const str = (v: unknown) => (v === undefined || v === null ? "" : String(v));
@@ -39,6 +41,7 @@ function rowFromProfile(p: any): GroupRow {
     maxDrift: str(t.orders?.maxEntryDeviationPercent),
     entryDelay: str(t.orders?.entryDelaySeconds),
     entryTimeout: str(t.orders?.entryTimeoutHours),
+    triggerPrice: str(t.orders?.triggerOrderPrice),
   };
 }
 
@@ -71,6 +74,7 @@ function profileFromRow(r: GroupRow): any {
         maxEntryDeviationPercent: num(r.maxDrift),
         entryDelaySeconds: num(r.entryDelay),
         entryTimeoutHours: num(r.entryTimeout),
+        triggerOrderPrice: txt(r.triggerPrice),
       },
     }),
   };
@@ -819,6 +823,16 @@ export default function SettingsPage() {
                 <input type="number" value={g.entryTimeout} placeholder={`全域 ${entryTimeout}`}
                        onChange={(e) => setGroup(i, { entryTimeout: e.target.value })} />
               </div>
+              <div>
+                <label>條件單（突破觸發）觸發後</label>
+                <select value={g.triggerPrice} onChange={(e) => setGroup(i, { triggerPrice: e.target.value })}>
+                  <option value="">沿用全域</option>
+                  <option value="entry">以進場價掛限價單</option>
+                  <option value="market">市價成交</option>
+                </select>
+              </div>
+            </div>
+            <div className="row">
               <div style={{ display: "flex", alignItems: "flex-end" }}>
                 <button className="secondary"
                         onClick={() => setGroups((gs) => gs.filter((_, j) => j !== i))}>
