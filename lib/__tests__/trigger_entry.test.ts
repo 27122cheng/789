@@ -85,10 +85,19 @@ describe("stop-entry signals", () => {
     expect(pos.entryTrigger).toBe(true);
   });
 
-  it("enter at market when price has already crossed", async () => {
+  it("already crossed: rest at the entry price, exactly as a fired trigger would", async () => {
     const c = stub(() => "0.00322");               // below the short's trigger
-    await handleIncomingMessage(SIGNAL, meta(), cfg("limit"));
+    await handleIncomingMessage(SIGNAL, meta(), cfg("market"));
     expect(c.algos.filter((a) => a.ordType === "trigger")).toHaveLength(0);
+    expect(c.orders[0].ordType).toBe("limit");
+    expect(Number(c.orders[0].px)).toBeCloseTo(0.00322759, 10);
+  });
+
+  it("already crossed with market fills: enters at market", async () => {
+    const c = stub(() => "0.00322");
+    const s = cfg("limit");
+    s.trading.orders.triggerOrderPrice = "market";
+    await handleIncomingMessage(SIGNAL, meta(), s);
     expect(c.orders[0].ordType).toBe("market");
   });
 
@@ -145,5 +154,75 @@ describe("trigger order price setting", () => {
     await handleIncomingMessage(SIGNAL, meta(), s);
     await dropPosition("BLURUSDT", s);
     expect(c.cancels).toHaveLength(1);
+  });
+});
+
+describe("withdrawing a trigger that already fired", () => {
+  it("still cancels the entry-price limit it left behind", async () => {
+    // OKX refuses to cancel a fired trigger; the limit it sent is what must go
+    const cancelled: string[] = [];
+    let resting = false; // the triggered limit appears only after the trigger fired
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: any) => {
+      const body = init?.body ? JSON.parse(init.body) : null;
+      let data: any[] = [];
+      if (url.includes("/public/instruments")) {
+        data = [{ instId: "BLUR-USDT-SWAP", ctVal: "10", lotSz: "1", minSz: "1", tickSz: "0.00000001", lever: "20" }];
+      } else if (url.includes("/market/ticker")) data = [{ last: "0.00324" }];
+      else if (url.includes("/account/set-leverage")) data = [{ lever: "20" }];
+      else if (url.includes("cancel-algos")) {
+        return { ok: true, status: 200, json: async () => ({ code: "1", msg: "", data: [{ sCode: "51000", sMsg: "order already triggered" }] }) };
+      } else if (url.includes("/trade/order-algo") && init?.method === "POST") {
+        data = [{ algoId: "ALGO-1", sCode: "0" }];
+      } else if (url.includes("/trade/order-algo")) data = [{ state: "effective" }];
+      else if (url.includes("orders-pending")) data = resting ? [{ instId: "BLUR-USDT-SWAP", ordId: "LIM-9" }] : [];
+      else if (url.includes("cancel-order")) { cancelled.push(body.ordId); data = [{ sCode: "0" }]; }
+      else if (url.includes("algo") || url.includes("/account/positions")) data = [];
+      return { ok: true, status: 200, json: async () => ({ code: "0", data }) };
+    }));
+    const s = cfg();
+    await handleIncomingMessage(SIGNAL, meta(), s);
+    resting = true;
+    const res = await dropPosition("BLURUSDT", s);
+    expect(res.warning).toBeNull();
+    expect(cancelled).toEqual(["LIM-9"]);
+  });
+});
+
+describe("a partially filled entry", () => {
+  it("withdraws the rest and protects only what was filled", async () => {
+    let held: any[] = [];
+    const cancelledOrders: string[] = [];
+    const algos: any[] = [];
+    let resting = false;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: any) => {
+      const body = init?.body ? JSON.parse(init.body) : null;
+      let data: any[] = [];
+      if (url.includes("/public/instruments")) {
+        data = [{ instId: "BLUR-USDT-SWAP", ctVal: "10", lotSz: "1", minSz: "1", tickSz: "0.00000001", lever: "20" }];
+      } else if (url.includes("/market/ticker")) data = [{ last: "0.00324" }];
+      else if (url.includes("/account/set-leverage")) data = [{ lever: "20" }];
+      else if (url.includes("/account/positions")) data = held;
+      else if (url.includes("cancel-algos")) data = [{ sCode: "0" }];
+      else if (url.includes("/trade/order-algo") && init?.method === "POST") {
+        algos.push(body); data = [{ algoId: `ALGO-${algos.length}`, sCode: "0" }];
+      } else if (url.includes("/trade/order-algo")) data = [{ state: "effective" }];
+      else if (url.includes("orders-pending")) data = resting ? [{ instId: "BLUR-USDT-SWAP", ordId: "LIM-9" }] : [];
+      else if (url.includes("cancel-order")) { cancelledOrders.push(body.ordId); data = [{ sCode: "0" }]; }
+      else if (url.includes("algo")) data = [];
+      return { ok: true, status: 200, json: async () => ({ code: "0", data }) };
+    }));
+    const s = cfg();
+    await handleIncomingMessage(SIGNAL, meta(), s);
+    const planned = (await getPositions())["BLURUSDT"].pendingEntry!.qty;
+    resting = true;
+    // a third of it filled
+    held = [{ instId: "BLUR-USDT-SWAP", pos: String(-Math.round(planned / 30)), avgPx: "0.00322759", posSide: "net" }];
+    algos.length = 0;
+    await monitorTick(s);
+    const pos = (await getPositions())["BLURUSDT"];
+    expect(pos.qty).toBeLessThan(planned);
+    expect(cancelledOrders).toContain("LIM-9");
+    // stops re-laid at the size actually held
+    expect(algos.some((a) => a.slTriggerPx)).toBe(true);
   });
 });

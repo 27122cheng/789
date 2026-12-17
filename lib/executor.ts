@@ -180,10 +180,23 @@ async function cancelPendingEntry(client: ExchangeClient, pos: Position): Promis
   if (!pe?.orderId || pos.dryRun) return;
   const venue = client.perpSymbol(pos.symbol);
   if (pe.mode === "trigger_order" && client.cancelStopOrderIds) {
-    await client.cancelStopOrderIds([{ symbol: venue, algoId: String(pe.orderId) }]);
-    // once triggered with an entry-price limit, that limit rests in the
-    // ordinary book; it belongs to this entry and goes with it
+    // A trigger that already FIRED cannot be cancelled - OKX refuses - but
+    // that is fine: what is left of it is the entry-price limit it sent,
+    // resting in the ordinary book, and that is cancelled below. Only a
+    // refusal while the trigger is still waiting is a real failure.
+    let algoErr: unknown = null;
+    try {
+      await client.cancelStopOrderIds([{ symbol: venue, algoId: String(pe.orderId) }]);
+    } catch (err) {
+      algoErr = err;
+    }
     await client.cancelAllOrders(venue);
+    if (algoErr) {
+      const st = client.getTriggerState
+        ? await client.getTriggerState(venue, String(pe.orderId))
+        : null;
+      if (st === "live" || st == null) throw algoErr;
+    }
   } else if (pe.mode === "limit_order") {
     await client.cancelOrder(venue, String(pe.orderId));
   }
@@ -1153,6 +1166,10 @@ export async function executeSignal(
         // immediately at the current price. It goes out as a conditional order
         // instead, whatever entryType says; without one the monitor watches
         // the level and enters at market on the cross, which is the same rule.
+        // set when a stop entry has ALREADY crossed and the trigger's fill
+        // price is the entry: it then rests as a limit at the entry below,
+        // exactly what the trigger would have sent on crossing
+        let crossedStopAtEntry = false;
         if (signal.entryTrigger && aligned.entry != null && livePrice != null) {
           // a stop entry's direction is the trade's own: a short triggers on
           // the fall through the entry, a long on the rise through it
@@ -1214,15 +1231,21 @@ export async function executeSignal(
               live, true, note, orderId ? [orderId] : []);
             return;
           }
-          // already crossed: the condition is met, so it enters at market below
-          // (and the drift guard decides whether it crossed too far)
+          // already crossed: the condition is met. With fills at the entry
+          // price it rests a limit there (below); with market fills it enters
+          // at market and the drift guard decides whether it crossed too far
+          crossedStopAtEntry =
+            (settings.trading.orders.triggerOrderPrice ?? "entry") === "entry";
         }
 
         // entryType "limit" + a target the market hasn't reached yet: rest a
         // REAL limit order at the signal's entry price so it fills at exactly
         // that price. If the venue rejects it, the trade is skipped by default -
         // see orders.limitRejected.
-        if (entryType === "limit" && aligned.entry != null && refPrice != null && !signal.entryTrigger) {
+        if (
+          ((entryType === "limit" && !signal.entryTrigger) || crossedStopAtEntry) &&
+          aligned.entry != null && refPrice != null
+        ) {
           const dir: "up" | "down" = refPrice >= aligned.entry ? "down" : "up";
           const reached = dir === "down" ? refPrice <= aligned.entry : refPrice >= aligned.entry;
           if (!reached) {
@@ -2095,6 +2118,8 @@ export async function monitorTick(baseSettings: Settings): Promise<string[]> {
       );
       if (real) {
         const target = pos.pendingEntry.target;
+        const plannedQty = pos.pendingEntry.qty;
+        const restingMode = pos.pendingEntry.mode;
         pos.entryPrice = real.entryPrice || target;
         pos.qty = real.qty;
         pos.originalQty = real.qty;
@@ -2103,8 +2128,20 @@ export async function monitorTick(baseSettings: Settings): Promise<string[]> {
         pos.pendingEntry = null;
         changed = true;
         actions.push(`${sym}: 交易所已有持倉，同步為已成交（${real.qty} @ ${pos.entryPrice}）`);
-        // a triggered stop entry carried only its stop; lay the full plan now
-        if (pos.entryTrigger) {
+        // A PARTIAL fill leaves the rest of the entry order resting. Were it to
+        // fill later the position would outgrow its protection, which is sized
+        // to what is held now - so the remainder is withdrawn and the trade
+        // goes on at the size actually filled.
+        const partial =
+          (restingMode === "limit_order" || restingMode === "trigger_order") &&
+          plannedQty > 0 && real.qty < plannedQty * 0.999;
+        if (partial) {
+          await client.cancelAllOrders(venue).catch(() => {});
+          actions.push(`${sym}: 進場單只成交 ${real.qty}／${plannedQty}，已撤銷剩餘部分`);
+        }
+        // a triggered stop entry carried only its stop, and a partial fill's
+        // attached plan does not match the size held: lay the plan now
+        if (pos.entryTrigger || partial) {
           const note = await syncExchangeStops(client, settings, live, pos);
           if (note) actions.push(`${sym}: ${note}`);
         }
