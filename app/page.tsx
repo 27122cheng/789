@@ -177,6 +177,28 @@ export default function Dashboard() {
     <div>
       <h1>儀表板</h1>
 
+      {state.security?.defaultPassword || state.security?.builtinStore ? (
+        <div className="banner live" style={{ marginBottom: 14 }}>
+          🔴 <b>安全警告</b>：這個專案的 GitHub 儲存庫是公開的，任何人都看得到裡面的內容。
+          <ul style={{ margin: "6px 0 6px 18px", padding: 0 }}>
+            {state.security.builtinStore ? (
+              <li>
+                <b>資料庫憑證已公開</b>：任何人都能直接讀寫你的資料庫，包括 OKX 金鑰和 Telegram 登入憑證，
+                不需要網站密碼。請建立新的 Upstash 資料庫，把憑證填進 Vercel 環境變數
+                （KV_REST_API_URL、KV_REST_API_TOKEN），並換掉 OKX 金鑰、登出 Telegram 監聽裝置。
+              </li>
+            ) : null}
+            {state.security.defaultPassword ? (
+              <li>
+                <b>仍在使用預設密碼</b>（寫在公開的程式碼裡）：任何人都能登入這個網站、改設定、送假訊號讓系統下單。
+                請在 Vercel 和 Render 都設定相同的 ADMIN_PASSWORD 環境變數。
+              </li>
+            ) : null}
+          </ul>
+          也建議到 GitHub 把儲存庫改成 Private。
+        </div>
+      ) : null}
+
       <div className="statgrid">
         <div className="stat">
           <div className="k">Telegram 機器人</div>

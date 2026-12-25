@@ -7,6 +7,7 @@
  * returns the actual symbol strings, so the correct `symbolFormat` can be set
  * on the settings page. Optionally pass ?coin=BTC to filter.
  */
+import { PIONEX_HOSTS, allowedBaseUrl } from "@/lib/venues";
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth";
 import { getSettings } from "@/lib/store";
@@ -56,7 +57,7 @@ export async function GET(req: NextRequest) {
   if (denied) return denied;
 
   const settings = await getSettings();
-  const base = settings.pionex.baseUrl.replace(/\/+$/, "");
+  const base = allowedBaseUrl(settings.pionex.baseUrl, PIONEX_HOSTS) ?? "https://api.pionex.com";
   const coin = (req.nextUrl.searchParams.get("coin") ?? "").toUpperCase();
 
   const results: any[] = [];

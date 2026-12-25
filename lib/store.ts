@@ -210,6 +210,17 @@ function cacheWrite(key: string, v: unknown, ttlMs: number): void {
   localCache.set(key, { v: structuredClone(v), exp: Date.now() + ttlMs });
 }
 
+/** True while the primary store is reached with the credentials written into
+ *  this repository - which is public, so anyone can read and write that
+ *  database directly, bypassing every check in this app. */
+export function usingBuiltinStoreCredentials(): boolean {
+  if (process.env.TPX_DISABLE_KV === "1") return false;
+  return !(
+    (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL) &&
+    (process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN)
+  );
+}
+
 export function hasDurableStore(): boolean {
   return backends().length > 0;
 }

@@ -18,6 +18,7 @@
  *   5. headers: PIONEX-KEY, PIONEX-SIGNATURE
  */
 import { createHmac } from "node:crypto";
+import { PIONEX_HOSTS, allowedBaseUrl } from "./venues";
 import {
   ExchangeClient,
   OrderFilters,
@@ -102,7 +103,8 @@ export class PionexClient implements ExchangeClient {
     // market type appended to the LEGACY fallback reads only.
     private marketType: string = "PERP"
   ) {
-    this.baseUrl = baseUrl.replace(/\/+$/, "");
+    // anything but the venue's own host is replaced, never trusted
+    this.baseUrl = allowedBaseUrl(baseUrl, PIONEX_HOSTS) ?? "https://api.pionex.com";
   }
 
   /** Normalized symbol ("BTCUSDT") -> Pionex perp contract symbol per config. */

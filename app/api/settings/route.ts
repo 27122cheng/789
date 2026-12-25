@@ -8,6 +8,7 @@ import {
   saveSettings,
 } from "@/lib/store";
 import { Settings } from "@/lib/types";
+import { OKX_HOSTS, PIONEX_HOSTS, allowedBaseUrl as safeBaseUrl } from "@/lib/venues";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -75,8 +76,8 @@ export async function POST(req: NextRequest) {
       next.pionex.apiKey = p.apiKey.trim();
     if (typeof p.apiSecret === "string" && p.apiSecret && !p.apiSecret.includes("****"))
       next.pionex.apiSecret = p.apiSecret.trim();
-    if (typeof p.baseUrl === "string" && p.baseUrl)
-      next.pionex.baseUrl = p.baseUrl.trim();
+    const pb = safeBaseUrl(p.baseUrl, PIONEX_HOSTS);
+    if (pb) next.pionex.baseUrl = pb;
     if (typeof p.symbolFormat === "string" && p.symbolFormat.includes("{base}"))
       next.pionex.symbolFormat = p.symbolFormat.trim();
   }
@@ -90,7 +91,8 @@ export async function POST(req: NextRequest) {
     if (keep(o.apiKey)) next.okx.apiKey = o.apiKey!.trim();
     if (keep(o.apiSecret)) next.okx.apiSecret = o.apiSecret!.trim();
     if (keep(o.passphrase)) next.okx.passphrase = o.passphrase!.trim();
-    if (typeof o.baseUrl === "string" && o.baseUrl) next.okx.baseUrl = o.baseUrl.trim();
+    const ob = safeBaseUrl(o.baseUrl, OKX_HOSTS);
+    if (ob) next.okx.baseUrl = ob;
     if (o.tdMode === "cross" || o.tdMode === "isolated") next.okx.tdMode = o.tdMode;
     if (typeof o.demo === "boolean") next.okx.demo = o.demo;
   }

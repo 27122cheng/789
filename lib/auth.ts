@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { getAdminPasswordHash } from "./store";
 
 /**
@@ -56,13 +56,64 @@ function storeDown(err: unknown): NextResponse {
   );
 }
 
+/** Constant-time string compare: a plain === leaks, through timing, how many
+ *  leading characters of a guess were right. */
+function same(a: string, b: string): boolean {
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+}
+
+// Brute-force brake: too many wrong passwords from one address in a window
+// locks that address out for the rest of it. Per serverless instance, so it
+// slows an attacker rather than stopping one outright - which is the point
+// of a password that is not the default.
+const FAIL_WINDOW_MS = 10 * 60_000;
+const FAIL_LIMIT = 10;
+const failures = new Map<string, { n: number; since: number }>();
+
+function clientAddr(req: NextRequest): string {
+  return (req.headers.get("x-forwarded-for") ?? "").split(",")[0].trim() || "unknown";
+}
+
+function lockedOut(addr: string): boolean {
+  const f = failures.get(addr);
+  if (!f) return false;
+  if (Date.now() - f.since > FAIL_WINDOW_MS) {
+    failures.delete(addr);
+    return false;
+  }
+  return f.n >= FAIL_LIMIT;
+}
+
+function noteFailure(addr: string): NextResponse {
+  const f = failures.get(addr);
+  if (!f || Date.now() - f.since > FAIL_WINDOW_MS) failures.set(addr, { n: 1, since: Date.now() });
+  else f.n += 1;
+  return NextResponse.json({ error: "密碼錯誤" }, { status: 401 });
+}
+
 export async function requireAdmin(req: NextRequest): Promise<NextResponse | null> {
+  const addr = clientAddr(req);
+  if (lockedOut(addr)) {
+    return NextResponse.json(
+      { error: "密碼錯誤次數過多，請 10 分鐘後再試" },
+      { status: 429 }
+    );
+  }
+  const verdict = await checkAdmin(req);
+  if (verdict && verdict.status === 401) return noteFailure(addr);
+  if (!verdict) failures.delete(addr);
+  return verdict;
+}
+
+async function checkAdmin(req: NextRequest): Promise<NextResponse | null> {
   const got = req.headers.get("x-admin-password") ?? "";
   // Checked first and without touching the store, so this stays a way in even
   // when the database is down.
   const envPw = process.env.ADMIN_PASSWORD;
   if (envPw) {
-    if (got === envPw) return null;
+    if (same(got, envPw)) return null;
     return NextResponse.json({ error: "密碼錯誤" }, { status: 401 });
   }
   let storedHash: string | null;
@@ -72,9 +123,9 @@ export async function requireAdmin(req: NextRequest): Promise<NextResponse | nul
     return storeDown(err);
   }
   if (storedHash) {
-    if (got && hashPassword(got) === storedHash) return null;
+    if (got && same(hashPassword(got), storedHash)) return null;
     return NextResponse.json({ error: "密碼錯誤" }, { status: 401 });
   }
-  if (got === DEFAULT_ADMIN_PASSWORD) return null;
+  if (same(got, DEFAULT_ADMIN_PASSWORD)) return null;
   return NextResponse.json({ error: "密碼錯誤" }, { status: 401 });
 }

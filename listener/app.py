@@ -21,6 +21,7 @@ api_id / api_hash 到 https://my.telegram.org → API development tools 取得�
 在登入頁直接輸入即可。
 """
 import asyncio
+import hmac
 import html
 import os
 import time
@@ -200,8 +201,10 @@ def login_body() -> str:
   <p class="hint">手機號要含國碼，台灣是 <code>+886</code> 開頭，
   例如 <code>+886912345678</code>。</p>
   <form method="post" action="/start">
+    <label>網站管理密碼 ★必填</label>
+    <input name="admin" type="password" autofocus placeholder="跟網站登入一樣的密碼">
     <label>手機號（含國碼）★必填</label>
-    <input name="phone" placeholder="+886912345678" autofocus>
+    <input name="phone" placeholder="+886912345678">
     <label>api_id（可留空）</label>
     <input name="api_id" inputmode="numeric" placeholder="留空用預設">
     <label>api_hash（可留空）</label>
@@ -218,9 +221,26 @@ async def handle_index(request):
     return page(login_body())
 
 
+def admin_ok(data) -> bool:
+    """This page logs a Telegram account into the listener, and whatever
+    account is logged in decides which messages reach the trading site. Open
+    to anyone, a stranger who found the URL could replace the owner's login
+    with their own, or sign in while it is logged out. The site's admin
+    password, which the listener already holds, gates it."""
+    got = str(data.get("admin", "")).strip()
+    return bool(ADMIN_PASSWORD) and hmac.compare_digest(got, ADMIN_PASSWORD)
+
+
 async def handle_start(request):
     state["error"] = ""
     data = await request.post()
+    if not admin_ok(data):
+        state["error"] = "網站管理密碼錯誤"
+        raise web.HTTPFound("/")
+    if state.get("authorized"):
+        # already watching: a second login would silently replace it
+        state["error"] = "監聽器已經登入。若要換帳號，請先在 Render 重啟服務。"
+        raise web.HTTPFound("/")
     try:
         api_id_raw = str(data.get("api_id", "")).strip()
         api_hash_raw = str(data.get("api_hash", "")).strip()
@@ -243,6 +263,9 @@ async def handle_start(request):
 async def handle_code(request):
     state["error"] = ""
     data = await request.post()
+    if not state.get("phone_code_hash") or state.get("authorized"):
+        # only finishes a login that /start (password-checked) began
+        raise web.HTTPFound("/")
     code = str(data.get("code", "")).strip()
     password = str(data.get("password", "")).strip()
     client: TelegramClient = state["client"]

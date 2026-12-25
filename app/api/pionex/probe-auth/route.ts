@@ -6,6 +6,7 @@
  * this is safe to run against a live key. Use the results to pin down the
  * correct perp order endpoint.
  */
+import { PIONEX_HOSTS, allowedBaseUrl } from "@/lib/venues";
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/auth";
 import { getSettings } from "@/lib/store";
@@ -43,7 +44,8 @@ export async function GET(req: NextRequest) {
   if (!apiKey || !apiSecret) {
     return NextResponse.json({ error: "尚未設定 Pionex API 金鑰" }, { status: 400 });
   }
-  const base = baseUrl.replace(/\/+$/, "");
+  // signed with the API key: only ever to the venue's own host
+  const base = allowedBaseUrl(baseUrl, PIONEX_HOSTS) ?? "https://api.pionex.com";
 
   const results: any[] = [];
   for (const [path, extra] of CANDIDATES) {

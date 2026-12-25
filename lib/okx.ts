@@ -24,6 +24,7 @@ import {
   PlacedOrder,
 } from "./exchange";
 import { decimalsOf, floorToStep } from "./num";
+import { OKX_HOSTS, allowedBaseUrl } from "./venues";
 
 /** Decimal places of a computed step like 0.0001, without the trailing-zero
  *  artefacts of toFixed (a whole-number step must yield 0, not null). */
@@ -100,7 +101,8 @@ export class OkxClient implements ExchangeClient {
     /** demo (paper) trading endpoint */
     private demo: boolean = false
   ) {
-    this.baseUrl = baseUrl.replace(/\/+$/, "");
+    // anything but the venue's own host is replaced, never trusted
+    this.baseUrl = allowedBaseUrl(baseUrl, OKX_HOSTS) ?? "https://www.okx.com";
   }
 
   perpSymbol(symbol: string): string {

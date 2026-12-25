@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { adminAuthMode, requireAdmin } from "@/lib/auth";
-import { getStateBundle, hasDurableStore, storeHealth } from "@/lib/store";
+import {
+  getStateBundle,
+  hasDurableStore,
+  storeHealth,
+  usingBuiltinStoreCredentials,
+} from "@/lib/store";
 import { profileLabel } from "@/lib/profiles";
 
 export const runtime = "nodejs";
@@ -59,6 +64,12 @@ async function buildState() {
 
   return NextResponse.json({
     authMode: await adminAuthMode(),
+    security: {
+      // the default password ships in this public repository
+      defaultPassword: (await adminAuthMode()) === "default",
+      // so do the built-in database credentials
+      builtinStore: usingBuiltinStoreCredentials(),
+    },
     exchange: settings.exchange,
     liveTrading: settings.trading.liveTrading && exchangeKeys,
     trailingEnabled: settings.trading.trailing.enabled,
