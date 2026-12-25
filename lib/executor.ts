@@ -21,6 +21,7 @@ import {
   appendTrade,
   checkAndMarkSeen,
   getCooldowns,
+  getTrades,
   getPositions,
   purgeSymbolRecords,
   savePositions,
@@ -170,6 +171,49 @@ function isPermissionDenied(msg: string): boolean {
     /\b(50100|50101|50102|50103|50104|50105|50111|50112|50113|50114|51010)\b/.test(msg) ||
     /APIKey does not match|passphrase|invalid signature|invalid authorization/i.test(msg)
   );
+}
+
+/** Start of "today" in Taipei time (UTC+8), as unix ms. */
+function taipeiDayStart(now = Date.now()): number {
+  const off = 8 * 3_600_000;
+  return Math.floor((now + off) / 86_400_000) * 86_400_000 - off;
+}
+
+/** Why the circuit breaker refuses a NEW trade today, or null. Counts only
+ *  trades of the current mode (real or simulated), so practice runs cannot
+ *  trip the real breaker and vice versa. */
+async function breakerReject(settings: Settings, live: boolean): Promise<string | null> {
+  const r = settings.trading.risk;
+  const maxLoss = r.maxDailyLossUsdt ?? 0;
+  const maxStreak = r.maxConsecutiveLosses ?? 0;
+  if (!(maxLoss > 0) && !(maxStreak > 0)) return null;
+  const since = taipeiDayStart();
+  const today = (await getTrades()).filter(
+    (t) => t.closedAt >= since && t.dryRun === !live
+  ); // newest first
+  if (maxLoss > 0) {
+    const pnl = today.reduce((a, t) => a + (t.pnlUsdt || 0), 0);
+    if (pnl <= -maxLoss) {
+      return (
+        `今日已實現虧損 ${pnl.toFixed(2)} USDT，達到每日虧損上限 ${maxLoss} USDT，` +
+        `今天不再開新倉（已開的單照常管理，明天台北時間 0 點自動恢復）`
+      );
+    }
+  }
+  if (maxStreak > 0) {
+    let streak = 0;
+    for (const t of today) {
+      if ((t.pnlUsdt || 0) < 0) streak++;
+      else break;
+    }
+    if (streak >= maxStreak) {
+      return (
+        `今日已連續虧損 ${streak} 筆，達到上限 ${maxStreak} 筆，今天不再開新倉` +
+        `（贏一筆不會解除；明天台北時間 0 點自動恢復）`
+      );
+    }
+  }
+  return null;
 }
 
 /** Withdraws a position's unfilled entry from the exchange - a resting limit
@@ -956,7 +1000,9 @@ export async function executeSignal(
   // stale signal, whitelist ...) are expected and only cause confusion in the
   // log, so they are dropped silently with no record. Genuine execution
   // failures (Pionex API errors) below ARE still recorded.
-  const reject = riskReject(settings, signal, positions, cooldowns);
+  const reject =
+    riskReject(settings, signal, positions, cooldowns) ??
+    (signal.action === "open" ? await breakerReject(settings, live) : null);
   if (reject) {
     // Recorded, not silent. These are deliberate no-trades, but silence is what
     // makes "why did nothing happen?" unanswerable - the signal shows up in the

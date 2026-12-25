@@ -276,6 +276,12 @@ export interface Settings {
       symbolWhitelist: string[];
       symbolBlacklist: string[];
       maxOpenPositions: number;
+      // Circuit breaker, counted over today (Taipei time) from finished
+      // trades: stop opening NEW trades once the day's realised loss reaches
+      // this many USDT, or after this many losing trades in a row. Open trades
+      // keep being managed. 0 = off.
+      maxDailyLossUsdt: number;
+      maxConsecutiveLosses: number;
       maxAddsPerPosition: number;
       cooldownSeconds: number;
       maxSignalAgeSeconds: number;
@@ -409,6 +415,8 @@ export const DEFAULT_SETTINGS: Settings = {
       symbolWhitelist: [],
       symbolBlacklist: [],
       maxOpenPositions: 5,
+      maxDailyLossUsdt: 0,
+      maxConsecutiveLosses: 0,
       maxAddsPerPosition: 3,
       cooldownSeconds: 30,
       maxSignalAgeSeconds: 120,

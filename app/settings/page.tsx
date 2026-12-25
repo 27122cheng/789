@@ -113,6 +113,8 @@ export default function SettingsPage() {
   const [whitelist, setWhitelist] = useState("");
   const [blacklist, setBlacklist] = useState("");
   const [maxOpenPositions, setMaxOpenPositions] = useState(5);
+  const [maxDailyLoss, setMaxDailyLoss] = useState(0);
+  const [maxStreak, setMaxStreak] = useState(0);
   const [maxAdds, setMaxAdds] = useState(2);
   const [autoArmAdds, setAutoArmAdds] = useState(false);
   const [cooldown, setCooldown] = useState(30);
@@ -178,6 +180,8 @@ export default function SettingsPage() {
     setWhitelist((s.trading.risk.symbolWhitelist ?? []).join(", "));
     setBlacklist((s.trading.risk.symbolBlacklist ?? []).join(", "));
     setMaxOpenPositions(s.trading.risk.maxOpenPositions);
+    setMaxDailyLoss(s.trading.risk.maxDailyLossUsdt ?? 0);
+    setMaxStreak(s.trading.risk.maxConsecutiveLosses ?? 0);
     setMaxAdds(s.trading.risk.maxAddsPerPosition);
     setAutoArmAdds(!!s.trading.autoArmAddLevels);
     setCooldown(s.trading.risk.cooldownSeconds);
@@ -251,6 +255,8 @@ export default function SettingsPage() {
             symbolWhitelist: splitList(whitelist).map((s) => s.toUpperCase()),
             symbolBlacklist: splitList(blacklist).map((s) => s.toUpperCase()),
             maxOpenPositions: Number(maxOpenPositions),
+            maxDailyLossUsdt: Number(maxDailyLoss),
+            maxConsecutiveLosses: Number(maxStreak),
             maxAddsPerPosition: Number(maxAdds),
             cooldownSeconds: Number(cooldown),
             maxSignalAgeSeconds: Number(maxAge),
@@ -722,6 +728,21 @@ export default function SettingsPage() {
             <input type="text" value={blacklist} onChange={(e) => setBlacklist(e.target.value)} />
           </div>
         </div>
+        <div className="row">
+          <div>
+            <label>每日虧損上限（USDT，0 = 關閉）</label>
+            <input type="number" min={0} value={maxDailyLoss} onChange={(e) => setMaxDailyLoss(+e.target.value)} />
+          </div>
+          <div>
+            <label>連續虧損幾筆就停（0 = 關閉）</label>
+            <input type="number" min={0} value={maxStreak} onChange={(e) => setMaxStreak(+e.target.value)} />
+          </div>
+        </div>
+        <p className="hint">
+          熔斷機制：今天（台北時間）已實現的虧損達到上限，或連續輸到設定筆數，就<b>停止開新倉</b>，
+          已經開的單照常管理止盈止損，隔天 0 點自動恢復。以每筆風險約 2～3 USDT 來說，
+          每日上限設 10、連續 4 筆是保守的起點。計算的是所有群組合計的成績。
+        </p>
         <div className="row3">
           <div>
             <label>最大同時持倉數</label>
